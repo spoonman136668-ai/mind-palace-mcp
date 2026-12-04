@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mind-palace-mcp"
+version = "0.4.0"
+description = "Zero-dependency, token-efficient, hands-off durable memory MCP server for AI assistants."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+mind-palace = "mpai_public_quickstart_cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "tools"}
+py-modules = [
+  "mpai_hands_off_intake",
+  "mpai_hands_off_mcp",
+  "mpai_public_quickstart_cli",
+  "mpai_retrieval_engine",
+  "mpai_snapshot_builder",
+]

@@ -1,0 +1,11 @@
+# Personal memory vault (never commit your private notes to a public repo)
+.ice/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.venv/
