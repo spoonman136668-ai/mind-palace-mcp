@@ -1,44 +1,92 @@
 # Mind-Palace MCP
 
-A **zero-dependency, token-efficient, hands-off durable memory MCP server** for AI assistants (Claude Desktop, Cursor, VS Code, Windsurf, Gemini CLI, Codex CLI).
+A **zero-dependency, token-efficient, hands-off durable memory MCP server** for AI assistants (**Claude Desktop, Claude Code, Cursor, VS Code, Windsurf, Gemini CLI, Codex CLI**).
 
-Pure Python 3.10+ stdlib. No vector database required, no paid embedding APIs, no cloud lock-in — your memory lives in a local `.ice/` JSON vault you own.
+Pure Python 3.10+ stdlib. No vector database, no paid embedding APIs, no cloud account — your memory stays 100% local in a plain JSON folder (`.ice/`) that you own and control.
+
+---
 
 ## Why Mind-Palace?
-- **75–90% fewer retrieval tokens:** Okapi BM25 ranking + supersede filtering + dense wire text + one-shot `mindpalace_brief` (hard 300-token cap) + field-projected stage-2 expansion (`mindpalace_get_records`).
-- **Hands-off 3-tier safety engine:**
-  - **Tier 1 (`AUTO_ADMIT`):** Low-risk, non-conflicting memories save automatically, rebuild local search snapshots, and support 1-command `undo`.
-  - **Tier 2 (`QUARANTINE_FOR_REVIEW`):** Secrets/API keys, prompt injections, `__global__` governance rules, and supersede conflicts are automatically quarantined for 1-command `approve` or `dismiss`.
-  - **Tier 3 (`SKIP_DUPLICATE`):** O(1) `event_key` dedupe + near-duplicate Jaccard filtering.
-- **Two profiles:** `--profile personal` (everyday user notes auto-admit without URLs) or `--profile strict` (requires `source_refs` for engineering/research vaults).
-- **Self-improving ranking:** Opt-in local utility telemetry boosts memories that actually get expanded and decays noise.
+* **75–90% fewer retrieval tokens:** Okapi BM25 search + supersede filtering + dense wire output + one-shot `mindpalace_brief` (hard 300-token cap) + field-projected stage-2 expansion (`mindpalace_get_records`).
+* **Hands-off 3-tier safety engine:**
+  * **Auto-Admit:** Low-risk, non-conflicting memories save automatically, rebuild your local search index, and can be reversed with 1-command `undo`.
+  * **Quarantine:** Potential secrets/API keys, prompt injections, `__global__` governance rules, and conflicting edits that supersede older memories are automatically held in quarantine until you approve or dismiss them.
+  * **Dedupe:** O(1) duplicate detection + near-duplicate filtering prevents memory bloat.
+* **Self-improving search:** Opt-in local utility tracking gently boosts memories you actually use and decays noise over time — zero LLM calls required.
 
-## 60-Second Quickstart
+---
 
+## Step-by-Step Setup (Takes ~60 Seconds)
+
+### Prerequisites
+* **Python 3.10 or newer** (Windows, macOS, or Linux)
+* **Git** (or download the repo ZIP from GitHub)
+
+### 1. Clone and install
 ```bash
 git clone https://github.com/spoonman136668-ai/mind-palace-mcp.git
 cd mind-palace-mcp
 pip install -e .
+```
+*(No external packages are downloaded — `mind-palace-mcp` uses only the Python standard library.)*
 
-# Generate drop-in MCP config for Claude Desktop / Cursor / VS Code / Gemini CLI
+### 2. Generate your MCP config
+For most personal users (hands-off saving, everyday notes allowed without links, automatic vault creation):
+```bash
 mind-palace mcp-config --enable-hands-off-write --profile personal --auto-init
 ```
 
-Paste the printed JSON into your AI client's MCP configuration. On first launch, `--auto-init` creates a clean local `.ice/` vault automatically.
+Want **read-only mode** or **strict engineering mode** (requires source links/commits for auto-admit)? See [Choosing Your Mode](#choosing-your-mode) below.
 
-## Common CLI Commands
+### 3. Paste the JSON into your AI app
+Copy the JSON printed in Step 2 into your AI client's MCP configuration file, then restart the app:
+
+| AI App | Where to paste the MCP config |
+| :--- | :--- |
+| **Claude Desktop (macOS)** | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| **Claude Desktop (Windows)** | `%APPDATA%\Claude\claude_desktop_config.json` |
+| **Cursor** | `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a workspace) |
+| **VS Code (Copilot / Cline / Roo)** | `.vscode/mcp.json` or your extension's MCP settings JSON |
+| **Claude Code / Gemini CLI** | Your CLI's `settings.json` / `mcpServers` block |
+
+If your config file already has other servers under `"mcpServers"`, just paste the `"mind-palace": { ... }` entry inside your existing `"mcpServers"` object.
+
+### 4. Start using it naturally
+Once restarted, your AI assistant automatically sees Mind-Palace's tools. You don't need to memorize commands — just talk normally:
+* *"Remember that I prefer metric units and live in Eastern Time."* → auto-saved via `mindpalace_propose_memory`
+* *"What do you remember about my home network setup?"* → pulled via `mindpalace_brief` (~200–300 tokens)
+* *"Show me anything waiting in quarantine."* → checked via `mindpalace_quarantine`
+* *"Undo that last memory."* → reverted via `mindpalace_undo_memory`
+
+---
+
+## Choosing Your Mode
+
+| Mode | Command to generate config | Best for |
+| :--- | :--- | :--- |
+| **Personal Hands-Off** *(recommended)* | `mind-palace mcp-config --enable-hands-off-write --profile personal --auto-init` | Everyday personal assistant memory (notes don't need URLs; secrets & injections still blocked) |
+| **Strict Engineering** | `mind-palace mcp-config --enable-hands-off-write --profile strict --auto-init` | Technical/research vaults where every auto-admitted fact must include a `source_refs` link or commit |
+| **Read-Only** | `mind-palace mcp-config` | Safe read-only querying of an existing vault (writes disabled) |
+
+*(Tip: Pass `--vault-dir /path/to/my-vault` before any subcommand if you want to store your `.ice/` folder outside the repo, e.g. in Dropbox/iCloud/OneDrive.)*
+
+---
+
+## Everyday CLI Commands
+
+You can also inspect or manage your vault directly from the terminal:
 
 ```bash
-# Initialize a clean vault explicitly
-mind-palace init
+# Check vault record counts, projects, and pending quarantine items
+mind-palace status
 
-# Import existing Markdown or text notes (idempotent, secret-checked)
-mind-palace import --file notes.md --project Personal --profile personal
+# Import existing Markdown or text notes (idempotent — safe to re-run, secrets auto-quarantined)
+mind-palace import --file ~/notes.md --project Personal --profile personal
 
 # One-shot 300-token BM25 brief
-mind-palace brief --query "coffee preferences" --max-tokens 300
+mind-palace brief --query "travel preferences" --max-tokens 300
 
-# Two-stage search -> expand
+# Two-stage search (compact stubs) -> expand only the IDs you want
 mind-palace search --query "deployment" --limit 5
 mind-palace get --ids auto-1234567890ab
 
@@ -47,19 +95,38 @@ mind-palace quarantine list
 mind-palace quarantine approve --target q-1234567890
 mind-palace quarantine dismiss --target q-1234567890
 
-# Undo an auto-admitted record
+# Revert an auto-admitted record
 mind-palace undo --record-id auto-1234567890ab
+
+# Rebuild local search snapshots (pure Python, works on Windows/macOS/Linux)
+mind-palace rebuild-index
 ```
 
+---
+
 ## MCP Tools Exposed
-- **Read-only (default):** `mindpalace_brief`, `mindpalace_search`, `mindpalace_get_records`, `mindpalace_status`
-- **Hands-off write (`--enable-hands-off-write`):** adds `mindpalace_propose_memory`, `mindpalace_undo_memory`, `mindpalace_quarantine`
+
+* **Read-only (always available):**
+  * `mindpalace_brief` — Preferred 1-shot lookup: deduplicated BM25 extractive brief under a hard token cap (default `300` tokens).
+  * `mindpalace_search` — Stage-1 BM25 search returning compact 80-char stubs (`include_superseded=false` by default).
+  * `mindpalace_get_records` — Stage-2 expansion by ID (omits bulky `source_refs` and `tags` by default; supports optional `query` sentence extraction).
+  * `mindpalace_status` — Vault record counts, projects, and quarantine queue size.
+* **Hands-off write (`--enable-hands-off-write`):**
+  * `mindpalace_propose_memory` — Runs the 3-tier safety engine and auto-rebuilds snapshots on `AUTO_ADMIT`.
+  * `mindpalace_undo_memory` — 1-command revert of any `auto_admitted` record.
+  * `mindpalace_quarantine` — List, approve, or dismiss quarantined proposals.
+
+---
+
+## Privacy & Safety
+* **100% local:** Your memories are stored on your own disk in `.ice/records.json`. Nothing is sent to external APIs or telemetry servers.
+* **Git-safe by default:** `.ice/` is listed in `.gitignore` so you won't accidentally commit personal memories if you fork or clone the repo.
+* **Built-in guardrails:** Proposals containing API tokens/private keys or prompt-injection phrases are automatically quarantined even in `personal` mode.
 
 ## Running Tests
-
 ```bash
 python3 -m unittest discover -s tests -v
 ```
 
 ## License
-MIT
+[MIT](LICENSE)
