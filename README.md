@@ -132,6 +132,24 @@ mind-palace rebuild-index
 
 ---
 
+## Syncing Your Vault Privately on GitHub
+
+Want to back up your memories or share them across multiple machines? Keep your vault in a **private** GitHub repo:
+
+1. **Separate Private Vault Repo *(recommended)*:**
+   * Create a new **private** GitHub repo (e.g. `my-mind-palace-vault`) and clone it locally.
+   * Point Mind-Palace at it with `--vault-dir`:
+     ```bash
+     mind-palace --vault-dir ~/my-mind-palace-vault/.ice init
+     mind-palace --vault-dir ~/my-mind-palace-vault/.ice mcp-config --enable-hands-off-write --profile personal --auto-init
+     ```
+   * Commit and push `~/my-mind-palace-vault/.ice` privately whenever you want to sync across machines, while keeping `mind-palace-mcp` clean for easy `git pull` updates.
+2. **All-in-One Private Copy:**
+   * Create your own **private** copy of this repo (via **Use this template → Private** if enabled, or by cloning and pushing to a new private repo — note that GitHub does not allow direct public forks to be made private).
+   * Remove `.ice/` from `.gitignore` in your private copy so Git tracks your vault.
+
+---
+
 ## Privacy & Safety
 * **100% local:** Your memories are stored on your own disk in `.ice/records.json`. Nothing is sent to external APIs or telemetry servers.
 * **Git-safe by default:** `.ice/` is listed in `.gitignore` so you won't accidentally commit personal memories if you fork or clone the repo.
