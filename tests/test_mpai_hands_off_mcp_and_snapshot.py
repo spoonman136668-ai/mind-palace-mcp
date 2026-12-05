@@ -372,5 +372,94 @@ class HandsOffMCPAndSnapshotTests(unittest.TestCase):
         self.assertGreaterEqual(bench["delta_savings_pct"], 99.0)
 
 
+    def test_http_mcp_transport_enforces_bearer_auth_and_serves_tools(self):
+        import threading
+        import urllib.error
+        import urllib.request
+        from mpai_hands_off_mcp import create_http_mcp_server
+
+        with tempfile.TemporaryDirectory(prefix="mpai_http_") as td:
+            vdir = Path(td) / ".ice"
+            init_clean_vault(vdir)
+
+            # Fail-closed on missing/short token
+            with self.assertRaises(ValueError):
+                create_http_mcp_server(vdir, auth_token="short")
+
+            token = "test-bearer-token-0123456789abcdef"
+            srv = create_http_mcp_server(
+                vdir,
+                host="127.0.0.1",
+                port=0,
+                auth_token=token,
+                enable_hands_off_write=True,
+                profile="personal",
+            )
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                # 1. /health returns 200 without auth
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+                    self.assertEqual(r.status, 200)
+                    h = json.loads(r.read().decode("utf-8"))
+                    self.assertEqual(h["status"], "ok")
+
+                # 2. Missing bearer token -> 401
+                req_no_auth = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/mcp",
+                    data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}}).encode("utf-8"),
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(req_no_auth, timeout=5)
+                self.assertEqual(ctx.exception.code, 401)
+
+                # 3. Valid bearer token -> propose + brief over HTTP
+                def call_mcp(payload: dict) -> dict:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}/mcp",
+                        data=json.dumps(payload).encode("utf-8"),
+                        method="POST",
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {token}",
+                        },
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as resp:
+                        self.assertEqual(resp.status, 200)
+                        return json.loads(resp.read().decode("utf-8"))
+
+                p = call_mcp({
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "mindpalace_propose_memory",
+                        "arguments": {
+                            "event_key": "http-01",
+                            "project": "Personal",
+                            "summary": "Web chat HTTP MCP transport verified cleanly.",
+                        },
+                    },
+                })
+                self.assertEqual(p["result"]["structuredContent"]["decision"], "AUTO_ADMIT")
+
+                b = call_mcp({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "mindpalace_brief",
+                        "arguments": {"query": "HTTP MCP transport", "max_tokens": 200},
+                    },
+                })
+                self.assertEqual(b["result"]["structuredContent"]["item_count"], 1)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

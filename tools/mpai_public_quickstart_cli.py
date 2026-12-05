@@ -42,7 +42,8 @@ from mpai_hands_off_intake import (
     process_hands_off_proposal,
     undo_auto_admitted_record,
 )
-from mpai_hands_off_mcp import run_stdio_server, search_vault
+import os
+from mpai_hands_off_mcp import run_http_server, run_stdio_server, search_vault
 from mpai_retrieval_engine import build_query_brief, get_records_by_ids
 from mpai_snapshot_builder import rebuild_vault_snapshots
 
@@ -157,7 +158,11 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("rebuild-index", help="Pure-Python rebuild of remote-index, remote-catalog, and remote-bootstrap")
 
-    p_mcp = sub.add_parser("mcp", help="Run the hands-off MCP stdio server")
+    p_mcp = sub.add_parser("mcp", help="Run the hands-off MCP server (stdio or bearer-protected HTTP)")
+    p_mcp.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    p_mcp.add_argument("--host", default="127.0.0.1")
+    p_mcp.add_argument("--port", type=int, default=8765)
+    p_mcp.add_argument("--auth-token", default=None)
     p_mcp.add_argument("--enable-hands-off-write", action="store_true")
     p_mcp.add_argument("--profile", choices=VALID_PROFILES, default="strict")
     p_mcp.add_argument("--auto-init", action="store_true")
@@ -246,7 +251,18 @@ def main(argv: list[str] | None = None) -> int:
     elif ns.cmd == "mcp":
         if ns.auto_init and not (Path(ns.vault_dir) / "records.json").exists():
             init_clean_vault(ns.vault_dir)
-        run_stdio_server(ns.vault_dir, enable_hands_off_write=ns.enable_hands_off_write, profile=ns.profile)
+        if ns.transport == "http":
+            tok = ns.auth_token or os.environ.get("MIND_PALACE_AUTH_TOKEN", "")
+            run_http_server(
+                ns.vault_dir,
+                host=ns.host,
+                port=ns.port,
+                auth_token=tok,
+                enable_hands_off_write=ns.enable_hands_off_write,
+                profile=ns.profile,
+            )
+        else:
+            run_stdio_server(ns.vault_dir, enable_hands_off_write=ns.enable_hands_off_write, profile=ns.profile)
         return 0
     elif ns.cmd == "mcp-config":
         out = cmd_mcp_config(

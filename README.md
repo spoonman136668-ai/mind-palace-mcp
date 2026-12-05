@@ -132,6 +132,25 @@ mind-palace rebuild-index
 
 ---
 
+## Using with Web & Mobile AI Chats (Remote HTTP MCP)
+
+Web and mobile AI apps (Claude.ai, ChatGPT custom MCP connectors, cloud/mobile agents) connect to **Remote MCP over HTTPS (`POST /mcp`)** instead of local stdio.
+
+Mind-Palace includes a built-in, zero-dependency, bearer-authenticated HTTP MCP server:
+
+```bash
+# 1. Start Mind-Palace in bearer-protected HTTP mode (requires a >= 16-char token)
+export MIND_PALACE_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+mind-palace mcp --transport http --port 8765 --enable-hands-off-write --profile personal --auto-init
+
+# 2. Expose it over HTTPS with Cloudflare Tunnel (or Tailscale Funnel / Fly.io / Render)
+cloudflared tunnel --url http://127.0.0.1:8765
+```
+
+Then add `https://<your-tunnel-url>/mcp` with header `Authorization: Bearer <your-token>` in your web AI client's Remote MCP settings. A lightweight `/health` endpoint is also included for cloud hosting health checks.
+
+---
+
 ## Syncing Your Vault Privately on GitHub
 
 Want to back up your memories or share them across multiple machines? Keep your vault in a **private** GitHub repo:

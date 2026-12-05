@@ -18,7 +18,10 @@ Zero paid model calls, zero external dependencies, pure Python stdlib.
 from __future__ import annotations
 
 import argparse
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -382,16 +385,141 @@ def run_stdio_server(vault_dir: Path, *, enable_hands_off_write: bool = False, p
             sys.stdout.flush()
 
 
+MAX_HTTP_BODY_BYTES = 262_144  # 256 KB fail-closed cap
+
+
+def create_http_mcp_server(
+    vault_dir: Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    auth_token: str,
+    enable_hands_off_write: bool = False,
+    profile: str = "strict",
+) -> ThreadingHTTPServer:
+    """Create a bearer-authenticated Streamable HTTP JSON-RPC 2.0 MCP server (stdlib only)."""
+    token = (auth_token or "").strip()
+    if len(token) < 16:
+        raise ValueError("HTTP transport requires --auth-token or MIND_PALACE_AUTH_TOKEN (>= 16 chars)")
+
+    vdir = Path(vault_dir).resolve()
+
+    class MCPHTTPHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return  # Keep stdout/stderr clean and never log auth headers
+
+        def _send_json(self, status: int, payload: dict | None) -> None:
+            body = b"" if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self._send_json(204, None)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path.split("?", 1)[0] == "/health":
+                self._send_json(200, {
+                    "status": "ok",
+                    "transport": "http",
+                    "hands_off_write_enabled": enable_hands_off_write,
+                    "profile": profile,
+                })
+                return
+            self._send_json(404, {"error": "not_found"})
+
+        def do_POST(self) -> None:  # noqa: N802
+            route = self.path.split("?", 1)[0]
+            if route not in ("/", "/mcp"):
+                self._send_json(404, {"error": "not_found"})
+                return
+            auth = self.headers.get("Authorization") or ""
+            expected = f"Bearer {token}"
+            if not hmac.compare_digest(auth, expected):
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_json(400, _rpc_error(None, -32700, "invalid Content-Length"))
+                return
+            if length <= 0 or length > MAX_HTTP_BODY_BYTES:
+                self._send_json(413, _rpc_error(None, -32600, "payload empty or exceeds 256KB limit"))
+                return
+            raw = self.rfile.read(length)
+            try:
+                req = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_json(400, _rpc_error(None, -32700, "invalid JSON"))
+                return
+            resp = handle_mcp_request(
+                req,
+                vault_dir=vdir,
+                enable_hands_off_write=enable_hands_off_write,
+                profile=profile,
+            )
+            if resp is None:
+                self._send_json(202, None)
+            else:
+                self._send_json(200, resp)
+
+    return ThreadingHTTPServer((host, int(port)), MCPHTTPHandler)
+
+
+def run_http_server(
+    vault_dir: Path,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    auth_token: str,
+    enable_hands_off_write: bool = False,
+    profile: str = "strict",
+) -> None:
+    srv = create_http_mcp_server(
+        vault_dir,
+        host=host,
+        port=port,
+        auth_token=auth_token,
+        enable_hands_off_write=enable_hands_off_write,
+        profile=profile,
+    )
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Mind-Palace Hands-Off MCP stdio server")
+    parser = argparse.ArgumentParser(description="Mind-Palace Hands-Off MCP server (stdio or bearer-protected HTTP)")
     parser.add_argument("--vault-dir", type=Path, default=Path(".ice"))
+    parser.add_argument("--transport", choices=["stdio", "http"], default="stdio")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--auth-token", default=None, help="Bearer token for HTTP mode (or set MIND_PALACE_AUTH_TOKEN)")
     parser.add_argument("--enable-hands-off-write", action="store_true")
     parser.add_argument("--profile", choices=VALID_PROFILES, default="strict")
     parser.add_argument("--auto-init", action="store_true", help="Initialize empty vault if missing")
     ns = parser.parse_args(argv)
     if ns.auto_init and not (ns.vault_dir / "records.json").exists():
         init_clean_vault(ns.vault_dir)
-    run_stdio_server(ns.vault_dir, enable_hands_off_write=ns.enable_hands_off_write, profile=ns.profile)
+    if ns.transport == "http":
+        tok = ns.auth_token or os.environ.get("MIND_PALACE_AUTH_TOKEN", "")
+        run_http_server(
+            ns.vault_dir,
+            host=ns.host,
+            port=ns.port,
+            auth_token=tok,
+            enable_hands_off_write=ns.enable_hands_off_write,
+            profile=ns.profile,
+        )
+    else:
+        run_stdio_server(ns.vault_dir, enable_hands_off_write=ns.enable_hands_off_write, profile=ns.profile)
     return 0
 
 
