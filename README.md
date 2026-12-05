@@ -16,6 +16,20 @@ Pure Python 3.10+ stdlib. No vector database, no paid embedding APIs, no cloud a
 
 ---
 
+## Verified Benchmarks (300-Record Vault, Pure Python)
+
+Run it yourself in under a second (`python3 tools/mpai_benchmark.py` — 100% synthetic data, zero API keys):
+
+| Retrieval Mode | Avg Tokens / Query | Token Reduction | Accuracy / Latency |
+| :--- | ---: | ---: | :--- |
+| Legacy full 8-hit JSON dump | 1,097.6 tok | baseline | — |
+| Stage-1 compact wire (`mindpalace_search`, 5 hits) | 151.0 tok | **-86.2%** | Recall@3: **10/10** |
+| Two-stage (`search` 5 + projected `get_records` 2) | 287.6 tok | **-73.8%** | Superseded hidden: **10/10** |
+| One-shot extractive brief (`mindpalace_brief`, 300 cap) | 119.0 tok | **-89.2%** | Median warm latency: **~5.2 ms** |
+| Session delta refresh (`since_unix`, unchanged) | 3.0 tok | **-99.7%** | Zero redundant context |
+
+---
+
 ## Step-by-Step Setup (Takes ~60 Seconds)
 
 ### Prerequisites

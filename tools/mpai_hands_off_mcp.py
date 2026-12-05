@@ -68,6 +68,7 @@ READONLY_TOOLS = [
                 "max_tokens": {"type": "integer", "minimum": 64, "maximum": 4000},
                 "include_refs": {"type": "boolean"},
                 "include_superseded": {"type": "boolean"},
+                "since_unix": {"type": "integer", "minimum": 0},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -88,6 +89,7 @@ READONLY_TOOLS = [
                 "detail": {"type": "string", "enum": ["compact", "full"]},
                 "max_tokens": {"type": "integer", "minimum": 32, "maximum": 8000},
                 "include_superseded": {"type": "boolean"},
+                "since_unix": {"type": "integer", "minimum": 0},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -181,6 +183,7 @@ def search_vault(
     detail: str = "compact",
     max_tokens: int | None = None,
     include_superseded: bool = False,
+    since_unix: int | None = None,
     record_telemetry: bool = False,
 ) -> dict:
     return bm25_search_vault(
@@ -191,6 +194,7 @@ def search_vault(
         detail=detail,
         max_tokens=max_tokens,
         include_superseded=include_superseded,
+        since_unix=since_unix,
         record_telemetry=record_telemetry,
     )
 
@@ -268,6 +272,7 @@ def handle_mcp_request(
                 max_tokens=args.get("max_tokens", 300),
                 include_refs=bool(args.get("include_refs", False)),
                 include_superseded=bool(args.get("include_superseded", False)),
+                since_unix=args.get("since_unix"),
                 record_telemetry=enable_hands_off_write,
             )
             wire_text = data["brief_text"] or "no matching records"
@@ -286,6 +291,7 @@ def handle_mcp_request(
                 detail=detail,
                 max_tokens=args.get("max_tokens"),
                 include_superseded=bool(args.get("include_superseded", False)),
+                since_unix=args.get("since_unix"),
                 record_telemetry=enable_hands_off_write,
             )
             wire_text = format_search_wire_text(data)

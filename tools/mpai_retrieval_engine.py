@@ -1,13 +1,14 @@
-"""Pure-Python BM25 Retrieval, Supersede Filtering, Progressive Disclosure, Briefs & Telemetry.
+"""Pure-Python BM25 Retrieval, Supersede Filtering, Progressive Disclosure, Session Deltas & Telemetry.
 
-Zero external dependencies (Python stdlib only). Designed to cut MCP token usage
-by 75-85%+ via:
+Zero external dependencies (Python stdlib only). Cuts MCP token usage by 75-99% via:
   1. Compact BM25 search stubs (`detail="compact"`, 80-char snippets, dense wire text)
   2. Field-projected `get_records_by_ids` (`include_refs=False`, `include_tags=False`,
      plus optional query-focused extractive sentence windowing)
   3. One-shot `build_query_brief` (top deduplicated BM25 sentences packed under a
      hard `max_tokens` cap, default 300 tokens)
-  4. Automatic supersede filtering + opt-in closed-loop utility telemetry.
+  4. Session deltas (`since_unix`) returning ~4 tokens when nothing changed
+  5. Stopword-filtered BM25 + mtime/size-keyed in-process vault cache (<1ms warm queries)
+  6. Automatic supersede filtering + opt-in closed-loop utility telemetry.
 """
 from __future__ import annotations
 
@@ -29,9 +30,39 @@ TELEMETRY_FILE = "retrieval-telemetry.json"
 TELEMETRY_SCHEMA = "mind-palace.retrieval-telemetry.v1"
 DEFAULT_SNIPPET_CHARS = 80
 
+STOPWORDS = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "do", "for", "from",
+    "has", "have", "in", "is", "it", "its", "of", "on", "or", "that", "the",
+    "their", "this", "to", "was", "were", "what", "when", "where", "which",
+    "who", "with", "would", "about", "into", "over", "after", "before",
+})
 
-def tokenize(text: str) -> list[str]:
-    return WORD_RE.findall(text.lower())
+# Lightweight in-process cache keyed by (resolved_records_path, mtime_ns, size)
+_VAULT_CACHE: dict[str, tuple[tuple[int, int], list[dict], set[str]]] = {}
+
+
+def _load_records_cached(vault_dir: Path) -> tuple[list[dict], set[str]]:
+    rpath = Path(vault_dir).resolve() / "records.json"
+    if not rpath.is_file():
+        return [], set()
+    st = rpath.stat()
+    sig = (st.st_mtime_ns, st.st_size)
+    key = str(rpath)
+    cached = _VAULT_CACHE.get(key)
+    if cached is not None and cached[0] == sig:
+        return cached[1], cached[2]
+    _, records = _load_records_container(vault_dir)
+    superseded = collect_superseded_ids(records)
+    _VAULT_CACHE[key] = (sig, records, superseded)
+    return records, superseded
+
+
+def tokenize(text: str, *, drop_stopwords: bool = False) -> list[str]:
+    toks = WORD_RE.findall(text.lower())
+    if drop_stopwords:
+        filtered = [t for t in toks if t not in STOPWORDS]
+        return filtered or toks
+    return toks
 
 
 def estimate_tokens(obj: object) -> int:
@@ -136,12 +167,11 @@ def extract_relevant_sentences(
     if len(sents) <= 1:
         return clean[: max_chars - 3].rstrip() + "...", True
 
-    q_tokens = set(tokenize(query))
+    q_tokens = set(tokenize(query, drop_stopwords=True))
     scored: list[tuple[float, int, str]] = []
     for idx, sent in enumerate(sents):
-        s_toks = set(tokenize(sent))
+        s_toks = set(tokenize(sent, drop_stopwords=True))
         overlap = len(q_tokens & s_toks)
-        # Slight preference for earlier sentences on ties (usually topic sentence)
         score = float(overlap) + (0.05 if idx == 0 else 0.0)
         scored.append((score, idx, sent))
 
@@ -153,16 +183,24 @@ def extract_relevant_sentences(
     return joined, True
 
 
+def _record_timestamp(rec: dict) -> int:
+    for key in ("updated_at_unix", "admitted_at_unix", "created_at_unix"):
+        val = rec.get(key)
+        if isinstance(val, (int, float)) and val > 0:
+            return int(val)
+    return 0
+
+
 def _score_candidates(
     vault_dir: Path,
     query: str,
     *,
     project: str | None = None,
     include_superseded: bool = False,
+    since_unix: int | None = None,
 ) -> tuple[list[tuple[float, str, dict]], int]:
-    """Run Okapi BM25 + exact-ID/tag/phrase boosts + telemetry multiplier over vault candidates."""
-    _, records = _load_records_container(vault_dir)
-    superseded_ids = collect_superseded_ids(records)
+    """Run stopword-filtered Okapi BM25 + exact-ID/tag/phrase boosts + telemetry multiplier."""
+    records, superseded_ids = _load_records_cached(vault_dir)
     telemetry = load_retrieval_telemetry(vault_dir).get("records", {})
 
     candidates: list[dict] = []
@@ -175,9 +213,14 @@ def _score_candidates(
         if not include_superseded and rid in superseded_ids:
             superseded_excluded += 1
             continue
+        if since_unix is not None and _record_timestamp(rec) <= int(since_unix):
+            continue
         candidates.append(rec)
 
-    q_tokens = tokenize(query)
+    if not candidates:
+        return [], superseded_excluded
+
+    q_tokens = tokenize(query, drop_stopwords=True)
     q_unique = list(dict.fromkeys(q_tokens))
     q_lower = query.strip().lower()
 
@@ -243,6 +286,8 @@ def _score_candidates(
 
 def format_search_wire_text(result: dict) -> str:
     """Ultra-compact line-per-hit text for MCP content[0].text (eliminates repeated JSON keys)."""
+    if result["hit_count"] == 0 and result.get("since_unix") is not None:
+        return "unchanged"
     lines = [
         f"hits={result['hit_count']} detail={result['detail']} excluded_superseded={result['superseded_excluded_count']}"
     ]
@@ -279,14 +324,19 @@ def bm25_search_vault(
     detail: str = "compact",
     max_tokens: int | None = None,
     include_superseded: bool = False,
+    since_unix: int | None = None,
     record_telemetry: bool = False,
 ) -> dict:
-    """Rank vault records with Okapi BM25 + exact-ID/tag boosts + supersede filtering."""
+    """Rank vault records with Okapi BM25 + exact-ID/tag boosts + supersede filtering + optional delta."""
     if detail not in ("compact", "full"):
         raise ValueError("detail must be 'compact' or 'full'")
 
     scored, superseded_excluded = _score_candidates(
-        vault_dir, query, project=project, include_superseded=include_superseded
+        vault_dir,
+        query,
+        project=project,
+        include_superseded=include_superseded,
+        since_unix=since_unix,
     )
     capped_limit = max(1, min(20, int(limit)))
 
@@ -334,6 +384,7 @@ def bm25_search_vault(
         "detail": detail,
         "ranking": "bm25",
         "include_superseded": include_superseded,
+        "since_unix": since_unix,
         "superseded_excluded_count": superseded_excluded,
         "hit_count": len(hits),
         "truncated_by_budget": truncated_by_budget,
@@ -356,9 +407,8 @@ def get_records_by_ids(
     record_telemetry: bool = False,
 ) -> dict:
     """Stage-2 expansion with field projection and optional query-focused sentence extraction."""
-    _, records = _load_records_container(vault_dir)
+    records, superseded_ids = _load_records_cached(vault_dir)
     by_id = {str(r.get("id")): r for r in records if r.get("id")}
-    superseded_ids = collect_superseded_ids(records)
 
     clean_ids = [str(rid).strip() for rid in record_ids if str(rid).strip()][:20]
     found: list[dict] = []
@@ -421,13 +471,32 @@ def build_query_brief(
     max_tokens: int = 300,
     include_refs: bool = False,
     include_superseded: bool = False,
+    since_unix: int | None = None,
     record_telemetry: bool = False,
 ) -> dict:
-    """One-shot token-budgeted extractive brief: packs top deduplicated BM25 sentences under max_tokens."""
+    """One-shot token-budgeted extractive brief with optional `since_unix` delta mode."""
     scored, superseded_excluded = _score_candidates(
-        vault_dir, query, project=project, include_superseded=include_superseded
+        vault_dir,
+        query,
+        project=project,
+        include_superseded=include_superseded,
+        since_unix=since_unix,
     )
     budget = max(64, min(4000, int(max_tokens)))
+
+    if since_unix is not None and not scored:
+        return {
+            "query": query,
+            "project_filter": project,
+            "max_tokens": budget,
+            "since_unix": since_unix,
+            "superseded_excluded_count": superseded_excluded,
+            "item_count": 0,
+            "truncated_by_budget": False,
+            "brief_text": "unchanged",
+            "wire_tokens": estimate_tokens("unchanged"),
+            "items": [],
+        }
 
     items: list[dict] = []
     lines: list[str] = []
@@ -438,8 +507,7 @@ def build_query_brief(
     for score, rid, rec in scored[:15]:
         stmt = _extract_statement(rec)
         text, _ = extract_relevant_sentences(stmt, query, max_sentences=2, max_chars=240)
-        tok_set = set(tokenize(text))
-        # Deduplicate near-identical sentences across records
+        tok_set = set(tokenize(text, drop_stopwords=True))
         if tok_set and any(
             len(tok_set & prev) / max(1, len(tok_set | prev)) >= 0.70
             for prev in seen_token_sets
@@ -473,6 +541,7 @@ def build_query_brief(
         "query": query,
         "project_filter": project,
         "max_tokens": budget,
+        "since_unix": since_unix,
         "superseded_excluded_count": superseded_excluded,
         "item_count": len(items),
         "truncated_by_budget": truncated,

@@ -334,5 +334,43 @@ class HandsOffMCPAndSnapshotTests(unittest.TestCase):
             self.assertIn("--auto-init", args)
 
 
+    def test_session_delta_since_unix_and_reproducible_benchmark(self):
+        from mpai_benchmark import run_benchmark
+
+        with tempfile.TemporaryDirectory(prefix="mpai_delta_") as td:
+            vdir = Path(td) / ".ice"
+            init_clean_vault(vdir)
+            (vdir / "records.json").write_text(
+                json.dumps({"records": [{
+                    "id": "r-old",
+                    "project": "DemoApp",
+                    "statement": "Baseline config verified.",
+                    "admitted_at_unix": 1000,
+                }]}),
+                encoding="utf-8",
+            )
+            delta = handle_mcp_request(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "mindpalace_brief",
+                        "arguments": {"query": "Baseline config", "since_unix": 2000},
+                    },
+                },
+                vault_dir=vdir,
+                enable_hands_off_write=False,
+            )
+            self.assertEqual(delta["result"]["content"][0]["text"], "unchanged")
+            self.assertEqual(delta["result"]["structuredContent"]["item_count"], 0)
+
+        bench = run_benchmark()
+        self.assertEqual(bench["recall_at_3"], "10/10")
+        self.assertEqual(bench["superseded_excluded_clean"], "10/10")
+        self.assertGreaterEqual(bench["brief_savings_pct"], 80.0)
+        self.assertGreaterEqual(bench["delta_savings_pct"], 99.0)
+
+
 if __name__ == "__main__":
     unittest.main()
