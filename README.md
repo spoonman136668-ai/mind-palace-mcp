@@ -134,20 +134,43 @@ mind-palace rebuild-index
 
 ## Using with Web & Mobile AI Chats (Remote HTTP MCP)
 
-Web and mobile AI apps (Claude.ai, ChatGPT custom MCP connectors, cloud/mobile agents) connect to **Remote MCP over HTTPS (`POST /mcp`)** instead of local stdio.
+Web and mobile AI apps (**Claude.ai**, **ChatGPT custom MCP connectors**, mobile/cloud agents) connect over **HTTPS (`POST /mcp`)** instead of local stdio. Follow these 4 steps on **Windows, macOS, or Linux**:
 
-Mind-Palace includes a built-in, zero-dependency, bearer-authenticated HTTP MCP server:
-
+### Step 1: Generate a private access token
+Pick any random secret (at least 16 characters) so only *your* AI client can reach your vault:
 ```bash
-# 1. Start Mind-Palace in bearer-protected HTTP mode (requires a >= 16-char token)
-export MIND_PALACE_AUTH_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-mind-palace mcp --transport http --port 8765 --enable-hands-off-write --profile personal --auto-init
-
-# 2. Expose it over HTTPS with Cloudflare Tunnel (or Tailscale Funnel / Fly.io / Render)
-cloudflared tunnel --url http://127.0.0.1:8765
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
+Copy the printed token (you'll paste it in Steps 2 and 4).
 
-Then add `https://<your-tunnel-url>/mcp` with header `Authorization: Bearer <your-token>` in your web AI client's Remote MCP settings. A lightweight `/health` endpoint is also included for cloud hosting health checks.
+### Step 2: Start Mind-Palace in HTTP mode
+* **macOS / Linux:**
+  ```bash
+  export MIND_PALACE_AUTH_TOKEN="PASTE_YOUR_TOKEN_HERE"
+  mind-palace mcp --transport http --port 8765 --enable-hands-off-write --profile personal --auto-init
+  ```
+* **Windows (PowerShell):**
+  ```powershell
+  $env:MIND_PALACE_AUTH_TOKEN = "PASTE_YOUR_TOKEN_HERE"
+  mind-palace mcp --transport http --port 8765 --enable-hands-off-write --profile personal --auto-init
+  ```
+*(Quick check: open `http://127.0.0.1:8765/health` in your browser — you should see `{"status":"ok",...}`.)*
+
+### Step 3: Give it an HTTPS URL (free, no port forwarding)
+Open a **second terminal** and start a free Cloudflare Tunnel (or use Tailscale Funnel / Fly.io / Render):
+* **Install once:** `winget install Cloudflare.cloudflared` (Windows) or `brew install cloudflared` (macOS)
+* **Start tunnel:**
+  ```bash
+  cloudflared tunnel --url http://127.0.0.1:8765
+  ```
+Copy the `https://....trycloudflare.com` URL it prints.
+
+### Step 4: Connect your web or mobile AI app
+In your web AI client's **Connectors / Integrations / Custom MCP** settings, enter:
+* **Server URL:** `https://<your-tunnel-url>/mcp`
+* **Auth Header:** `Authorization: Bearer PASTE_YOUR_TOKEN_HERE`
+
+That's it — your web and mobile chats now have live access to `mindpalace_brief`, `mindpalace_propose_memory`, `mindpalace_quarantine`, and `mindpalace_undo_memory` (all unauthorized requests are rejected with `401 Unauthorized`).
 
 ---
 
